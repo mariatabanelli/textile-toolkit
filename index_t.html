@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Pressure Cloth</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Martian+Mono:wght@300;400&family=Syncopate:wght@400;700&display=swap" rel="stylesheet">
+<style>
+  :root { --ink:#f2f1ed; --dim:#8b8a85; --mint:#a8f0c6; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:#060606; color:var(--ink); overflow:hidden;
+    font-family:"Martian Mono", ui-monospace, Menlo, Consolas, monospace; font-weight:300; }
+  canvas { position:fixed; inset:0; width:100%; height:100%; display:block; touch-action:none; cursor:crosshair; }
+  .hud { position:fixed; pointer-events:none; font-size:10px; letter-spacing:.14em; text-transform:uppercase; line-height:1.9; }
+  .tl { top:26px; left:28px; }
+  .tr { top:26px; right:28px; text-align:right; }
+  .bl { bottom:26px; left:28px; }
+  .br { bottom:26px; right:28px; text-align:right; max-width:34ch; color:var(--mint); text-transform:none; letter-spacing:.04em; line-height:1.6; }
+  h1 { font-family:"Syncopate", sans-serif; font-weight:700; font-size:13px; letter-spacing:.5em; margin:0 0 10px; }
+  .dim { color:var(--dim); }
+  .k { color:var(--dim); display:inline-block; min-width:9ch; }
+  .v { color:var(--mint); display:inline-block; min-width:12ch; text-align:right; }
+  .how { color:var(--dim); text-transform:none; letter-spacing:.04em; max-width:38ch; line-height:1.6; }
+  #mini { display:block; margin-top:8px; }
+  @media (max-width:640px){ .how{ display:none; } .br{ max-width:22ch; } .hud{ font-size:9px; } }
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="A sheet of fabric drawn as points. Press it to see how a textile pressure sensor finds the touch."></canvas>
+
+<div class="hud tl">
+  <h1>Pressure Cloth</h1>
+  <div class="how">Press the fabric. Five rows and five columns of conductive thread cross with Velostat between them. The board powers one column at a time and reads the rows to find where you are pressing.</div>
+</div>
+
+<div class="hud tr">
+  <div><span class="k">Column</span><span class="v" id="col">D7</span></div>
+  <div><span class="k">Peak</span><span class="v" id="peak">none</span></div>
+  <div><span class="k">Pressure</span><span class="v" id="val">0%</span></div>
+</div>
+
+<div class="hud bl">
+  <div class="dim">What the board reads</div>
+  <canvas id="mini" width="110" height="110" style="position:static;width:110px;height:110px;cursor:default"></canvas>
+</div>
+
+<div class="hud br">Simulated values, drawn to explain the method. They are not readings from the prototype.</div>
+
+<script>
+(function () {
+  var cv = document.getElementById('c'), ctx = cv.getContext('2d');
+  var mini = document.getElementById('mini'), mx = mini.getContext('2d');
+  var W = 0, H = 0, DPR = 1;
+  var G = 104;                         // points per side of the cloth
+  var h = new Float32Array(G * G);     // height of each point (negative = pressed in)
+  var jit = new Float32Array(G * G * 2);
+  var k;
+  for (k = 0; k < jit.length; k++) jit[k] = (Math.random() - 0.5) * 0.006;
+
+  var N = 5, COLS = ['D7', 'D8', 'D9', 'D10', 'D11'], ROWS = ['A0', 'A1', 'A2', 'A3', 'A4'];
+  var threadIdx = [];                  // grid index of each of the five threads
+  for (k = 0; k < N; k++) threadIdx.push(Math.round((0.14 + 0.72 * k / (N - 1)) * (G - 1)));
+  var held = new Float32Array(N * N);  // value last read at each crossing
+  var scanCol = 0, lastStep = 0;
+
+  var press = { on: false, x: 0, y: 0 }, target = { x: 0, y: 0 };
+  var lastUser = -1e9, userDown = false;
+  var sx = new Float32Array(G * G), sy = new Float32Array(G * G);
+
+  function resize() {
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    W = window.innerWidth; H = window.innerHeight;
+    cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
+  }
+  window.addEventListener('resize', resize); resize();
+
+  function nearest(px, py) {           // which cloth point is under the pointer
+    var best = 1e9, bi = 0, i, j, d, id;
+    for (j = 0; j < G; j += 2) for (i = 0; i < G; i += 2) {
+      id = j * G + i; d = (sx[id] - px) * (sx[id] - px) + (sy[id] - py) * (sy[id] - py);
+      if (d < best) { best = d; bi = id; }
+    }
+    return { x: (bi % G) / (G - 1) * 2 - 1, y: Math.floor(bi / G) / (G - 1) * 2 - 1, d: Math.sqrt(best) };
+  }
+  function userAt(e) {
+    var p = nearest(e.clientX, e.clientY);
+    if (p.d > 60) return false;
+    target.x = p.x; target.y = p.y; return true;
+  }
+  cv.addEventListener('pointerdown', function (e) { cv.setPointerCapture(e.pointerId); userDown = userAt(e); if (userDown) { press.x = target.x; press.y = target.y; } lastUser = performance.now(); });
+  cv.addEventListener('pointermove', function (e) { if (userDown) { userAt(e); lastUser = performance.now(); } });
+  function up() { userDown = false; lastUser = performance.now(); }
+  cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
+
+  var colOut = document.getElementById('col'), peakOut = document.getElementById('peak'), valOut = document.getElementById('val');
+
+  function frame(now) {
+    var t = now / 1000, i, j, id;
+
+    // when nobody is pressing, a slow "ghost finger" keeps the cloth alive
+    var idle = now - lastUser > 2600;
+    if (userDown) { press.on = true; }
+    else if (idle) {
+      var ph = t * 0.33;
+      target.x = 0.62 * Math.sin(ph * 1.7 + 0.4); target.y = 0.62 * Math.sin(ph * 1.1 + 1.9);
+      press.on = Math.sin(t * 0.8) > -0.55;
+    } else { press.on = false; }
+    press.x += (target.x - press.x) * 0.18; press.y += (target.y - press.y) * 0.18;
+
+    // cloth: each point eases towards a soft dent under the press, then recovers
+    var depth = 0.34, sig = 0.085;
+    for (j = 0; j < G; j++) {
+      var y = j / (G - 1) * 2 - 1;
+      for (i = 0; i < G; i++) {
+        var x = i / (G - 1) * 2 - 1; id = j * G + i;
+        var tg = 0;
+        if (press.on) { var d2 = (x - press.x) * (x - press.x) + (y - press.y) * (y - press.y); tg = -depth * Math.exp(-d2 / sig); }
+        h[id] += (tg - h[id]) * (tg < h[id] ? 0.22 : 0.055);
+      }
+    }
+
+    // the board: power one column, read five rows, move on
+    if (now - lastStep > 260) { scanCol = (scanCol + 1) % N; lastStep = now; }
+    for (j = 0; j < N; j++) {
+      var v = Math.min(1, -h[threadIdx[j] * G + threadIdx[scanCol]] / depth);
+      held[j * N + scanCol] += (v - held[j * N + scanCol]) * 0.5;
+    }
+    var best = 0, bi = -1;
+    for (k = 0; k < N * N; k++) if (held[k] > best) { best = held[k]; bi = k; }
+    colOut.textContent = COLS[scanCol];
+    if (best > 0.06) { peakOut.textContent = COLS[bi % N] + ' × ' + ROWS[Math.floor(bi / N)]; valOut.textContent = Math.round(best * 100) + '%'; }
+    else { peakOut.textContent = 'none'; valOut.textContent = '0%'; }
+
+    // ---- draw ----
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.fillStyle = '#060606'; ctx.fillRect(0, 0, W, H);
+    var yaw = 0.62 + 0.16 * Math.sin(t * 0.17), cy = Math.cos(yaw), syw = Math.sin(yaw);
+    var tilt = 0.98, st = Math.sin(tilt), ct = Math.cos(tilt);
+    var S = Math.min(W, H) * (W < 640 ? 0.44 : 0.40), CX = W * 0.5, CY = H * 0.52;
+
+    function proj(x, y, z, out) {
+      var X = x * cy - y * syw, Y = x * syw + y * cy;
+      var p = 1 / (1 - Y * 0.20);
+      out[0] = CX + X * S * p; out[1] = CY + (Y * ct - z * st * 1.25) * S * p; out[2] = p;
+    }
+    var o = [0, 0, 0];
+    var isRow = new Uint8Array(G), isCol = new Uint8Array(G);
+    for (k = 0; k < N; k++) { isRow[threadIdx[k]] = 1; isCol[threadIdx[k]] = k + 1; }
+
+    for (j = 0; j < G; j++) {
+      var yy = j / (G - 1) * 2 - 1;
+      for (i = 0; i < G; i++) {
+        id = j * G + i;
+        var xx = i / (G - 1) * 2 - 1;
+        proj(xx + jit[id * 2], yy + jit[id * 2 + 1], h[id], o);
+        sx[id] = o[0]; sy[id] = o[1];
+        var dent = Math.min(1, -h[id] / depth);
+        var weave = ((i + j) & 1) ? 0.38 : 0.22;
+        var a = weave + dent * 0.62, r = 1.2 * o[2];
+        var cr = 150, cg = 152, cb = 150;
+        if (dent > 0.02) { cr = 150 + (168 - 150) * dent; cg = 152 + (240 - 152) * dent; cb = 150 + (198 - 150) * dent; }
+        var activeCol = isCol[i] === scanCol + 1;
+        if (isRow[j] || isCol[i]) { a = Math.min(1, a + 0.42); r *= 1.25; cr = 226; cg = 224; cb = 216; }
+        if (activeCol) { a = 1; r *= 1.5; cr = 168; cg = 240; cb = 198; }
+        ctx.fillStyle = 'rgba(' + (cr | 0) + ',' + (cg | 0) + ',' + (cb | 0) + ',' + a.toFixed(2) + ')';
+        ctx.fillRect(o[0] - r * 0.5, o[1] - r * 0.5, r, r);
+      }
+    }
+    // the 25 crossings
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    for (j = 0; j < N; j++) for (i = 0; i < N; i++) {
+      id = threadIdx[j] * G + threadIdx[i];
+      var val = held[j * N + i], rad = 2.2 + val * 15;
+      ctx.beginPath(); ctx.arc(sx[id], sy[id], rad, 0, 6.2832);
+      ctx.fillStyle = 'rgba(168,240,198,' + (0.16 + val * 0.84).toFixed(2) + ')'; ctx.fill();
+      if (val > 0.3) { ctx.fillStyle = '#060606'; ctx.font = '300 9px "Martian Mono", monospace'; ctx.fillText(Math.round(val * 100), sx[id], sy[id] + 0.5); }
+    }
+    // thread labels along two edges
+    ctx.font = '300 9px "Martian Mono", monospace';
+    for (k = 0; k < N; k++) {
+      proj(threadIdx[k] / (G - 1) * 2 - 1, -1.09, 0, o);
+      ctx.fillStyle = k === scanCol ? '#a8f0c6' : '#8b8a85'; ctx.fillText(COLS[k], o[0], o[1]);
+      proj(-1.10, threadIdx[k] / (G - 1) * 2 - 1, 0, o);
+      ctx.fillStyle = '#8b8a85'; ctx.fillText(ROWS[k], o[0], o[1]);
+    }
+
+    // what the board reads: the same 25 numbers as a flat map
+    mx.clearRect(0, 0, 110, 110);
+    for (j = 0; j < N; j++) for (i = 0; i < N; i++) {
+      var q = held[j * N + i];
+      mx.fillStyle = 'rgba(168,240,198,' + (0.07 + q * 0.93).toFixed(2) + ')';
+      mx.fillRect(i * 22, j * 22, 20, 20);
+      if (i === scanCol) { mx.strokeStyle = 'rgba(168,240,198,0.7)'; mx.lineWidth = 1; mx.strokeRect(i * 22 + 0.5, j * 22 + 0.5, 19, 19); }
+    }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
